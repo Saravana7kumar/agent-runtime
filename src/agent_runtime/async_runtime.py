@@ -1,0 +1,113 @@
+"""Asynchronous agent loop with concurrent tool execution."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any, cast
+
+from .providers import LLMProvider, SyncProviderAdapter, is_async_callable
+from .runtime import Agent
+from .types import AgentRunResult, AgentStep, Message, RunConfig, ToolResult
+
+
+class AsyncAgentRuntime:
+    """Executes the ReAct-style loop asynchronously.
+
+    Semantics match :class:`AgentRuntime`: the same ``max_steps`` guard, step
+    traces, memory handling, and termination reasons. All tool calls requested
+    by a single model step run concurrently, and their results are recorded in
+    the order the model requested them.
+
+    Synchronous providers are adapted automatically by running them in a worker
+    thread.
+    """
+
+    async def run(
+        self,
+        agent: Agent,
+        user_input: str | Message | None = None,
+        *,
+        config: RunConfig | None = None,
+    ) -> AgentRunResult:
+        cfg = config or agent.config
+        memory = agent.memory
+        if isinstance(user_input, str):
+            memory.add_user(user_input)
+        elif isinstance(user_input, Message):
+            memory.add(user_input)
+
+        steps: list[AgentStep] = []
+        schemas = agent.tools.schemas()
+        last_text = ""
+
+        for index in range(1, cfg.max_steps + 1):
+            started = time.perf_counter()
+            try:
+                provider: Any = agent.provider
+                if not is_async_callable(provider.complete):
+                    provider = SyncProviderAdapter(cast(LLMProvider, provider))
+                response = await provider.complete(memory.messages, schemas)
+                assistant = response.message
+                if not isinstance(assistant, Message):
+                    raise TypeError("provider returned a response without a Message")
+            except Exception as exc:
+                return AgentRunResult(
+                    output=last_text,
+                    messages=memory.messages,
+                    steps=steps,
+                    termination_reason="error",
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+
+            memory.add(assistant)
+            if assistant.content:
+                last_text = assistant.content
+
+            if not assistant.tool_calls:
+                steps.append(
+                    AgentStep(
+                        index=index,
+                        assistant_message=assistant,
+                        duration_ms=(time.perf_counter() - started) * 1000,
+                    )
+                )
+                return AgentRunResult(
+                    output=assistant.content,
+                    messages=memory.messages,
+                    steps=steps,
+                    termination_reason="completed",
+                )
+
+            tasks = [
+                asyncio.create_task(agent.tools.aexecute(call)) for call in assistant.tool_calls
+            ]
+            try:
+                results: list[ToolResult] = list(await asyncio.gather(*tasks))
+            except BaseException:
+                # Cancellation or an unexpected failure must not leave sibling
+                # tool calls running in the background.
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+
+            for result in results:
+                memory.add(Message.tool(result))
+
+            steps.append(
+                AgentStep(
+                    index=index,
+                    assistant_message=assistant,
+                    tool_results=results,
+                    duration_ms=(time.perf_counter() - started) * 1000,
+                )
+            )
+
+        return AgentRunResult(
+            output=last_text,
+            messages=memory.messages,
+            steps=steps,
+            termination_reason="max_steps_reached",
+        )

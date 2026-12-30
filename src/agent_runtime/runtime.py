@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import inspect
 import time
 from typing import Any, Iterable
 
 from .memory import ConversationMemory
-from .providers import LLMProvider
+from .providers import AsyncLLMProvider, LLMProvider
 from .tools import ToolRegistry, as_tool
 from .types import AgentRunResult, AgentStep, Message, RunConfig, ToolResult
 
@@ -40,6 +41,12 @@ class AgentRuntime:
             started = time.perf_counter()
             try:
                 response = agent.provider.complete(memory.messages, schemas)
+                if inspect.isawaitable(response):
+                    if inspect.iscoroutine(response):
+                        response.close()
+                    raise TypeError(
+                        "provider returned an awaitable; use AsyncAgentRuntime or Agent.arun"
+                    )
                 assistant = response.message
                 if not isinstance(assistant, Message):
                     raise TypeError("provider returned a response without a Message")
@@ -99,7 +106,7 @@ class Agent:
 
     def __init__(
         self,
-        provider: LLMProvider,
+        provider: LLMProvider | AsyncLLMProvider,
         tools: ToolRegistry | Iterable[Any] | None = None,
         *,
         system_prompt: str | None = None,
@@ -139,6 +146,17 @@ class Agent:
     ) -> AgentRunResult:
         """Run the agent loop until a final answer, a limit, or an error."""
         return self.runtime.run(self, user_input, config=config)
+
+    async def arun(
+        self,
+        user_input: str | Message | None = None,
+        *,
+        config: RunConfig | None = None,
+    ) -> AgentRunResult:
+        """Run the asynchronous agent loop with concurrent tool calls."""
+        from .async_runtime import AsyncAgentRuntime
+
+        return await AsyncAgentRuntime().run(self, user_input, config=config)
 
     def reset(self) -> None:
         """Clear conversation history, keeping the system prompt."""

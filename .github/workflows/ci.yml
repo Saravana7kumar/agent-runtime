@@ -28,3 +28,5 @@ jobs:
         run: python -m pytest -q
       - name: Run offline quickstart
         run: python examples/quickstart.py
+      - name: Run offline async quickstart
+        run: python examples/async_quickstart.py

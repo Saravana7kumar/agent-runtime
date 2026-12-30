@@ -1,8 +1,11 @@
-"""LLM provider protocol and a deterministic offline mock provider."""
+"""LLM provider protocols and deterministic offline mock providers."""
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Protocol, Sequence, runtime_checkable
+import asyncio
+import functools
+import inspect
+from typing import Any, Iterable, Protocol, Sequence, cast, runtime_checkable
 
 from .types import Message, ProviderResponse, ToolCall
 
@@ -76,6 +79,78 @@ class MockProvider:
         if isinstance(item, str):
             return ProviderResponse(message=Message.assistant(item))
         raise TypeError(f"unsupported scripted response: {type(item).__name__}")
+
+
+def is_async_callable(func: Any) -> bool:
+    """Whether a callable is an async function or an object with an async __call__."""
+    while isinstance(func, functools.partial):
+        func = func.func
+    if inspect.iscoroutinefunction(func):
+        return True
+    return inspect.iscoroutinefunction(getattr(type(func), "__call__", None))
+
+
+@runtime_checkable
+class AsyncLLMProvider(Protocol):
+    """Asynchronous counterpart of :class:`LLMProvider`."""
+
+    async def complete(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[dict[str, Any]] | None = None,
+    ) -> ProviderResponse: ...
+
+
+class AsyncMockProvider:
+    """Deterministic asynchronous provider that replays scripted responses.
+
+    Accepts the same scripted items as :class:`MockProvider` and records every
+    call in :attr:`calls`.
+    """
+
+    def __init__(self, responses: Iterable[ScriptedResponse | BaseException] = ()) -> None:
+        self._mock = MockProvider(responses)
+        self.calls = self._mock.calls
+
+    def add(self, response: ScriptedResponse | BaseException) -> None:
+        self._mock.add(response)
+
+    @property
+    def remaining(self) -> int:
+        return self._mock.remaining
+
+    @property
+    def call_count(self) -> int:
+        return self._mock.call_count
+
+    async def complete(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[dict[str, Any]] | None = None,
+    ) -> ProviderResponse:
+        await asyncio.sleep(0)
+        return self._mock.complete(messages, tools)
+
+
+class SyncProviderAdapter:
+    """Expose a synchronous LLMProvider as an AsyncLLMProvider.
+
+    The wrapped provider runs in a worker thread so it does not block the event
+    loop.
+    """
+
+    def __init__(self, provider: LLMProvider) -> None:
+        self.provider = provider
+
+    async def complete(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[dict[str, Any]] | None = None,
+    ) -> ProviderResponse:
+        response: Any = await asyncio.to_thread(self.provider.complete, messages, tools)
+        if inspect.isawaitable(response):
+            response = await response
+        return cast(ProviderResponse, response)
 
 
 def tool_call_message(

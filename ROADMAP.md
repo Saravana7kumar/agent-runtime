@@ -4,7 +4,7 @@ Incremental daily engineering milestones. Each day picks the next unchecked item
 ships it with tests, and checks it off.
 
 - [x] **Day 1 — Core runtime MVP:** typed messages and results, `@tool` decorator with JSON Schema inference and argument validation, `ToolRegistry`, `ConversationMemory` with system-prompt pinning and budget trimming, `LLMProvider` protocol + deterministic `MockProvider`, ReAct tool-calling loop with `max_steps` guard and step traces, safe built-in tools (AST calculator, JSON path extractor, scratchpad), pytest suite, offline quickstart, CI on Python 3.11/3.12.
-- [ ] **Day 2 — Async runtime & concurrent tool calls:** `AsyncLLMProvider` protocol, `AsyncAgentRuntime`, async tool support, and parallel execution of multiple tool calls from one model step via `asyncio.gather` with ordered results.
+- [x] **Day 2 — Async runtime & concurrent tool calls:** `AsyncLLMProvider` protocol, `AsyncAgentRuntime`, async tool support, and parallel execution of multiple tool calls from one model step via `asyncio.gather` with ordered results.
 - [ ] **Day 3 — Retry/backoff & timeout policies:** configurable `RetryPolicy` (max attempts, exponential backoff with jitter, retryable error predicate) and per-call timeouts for providers and tools.
 - [ ] **Day 4 — Structured JSON output enforcement:** `response_schema` support, JSON extraction from model text, schema validation, and automatic repair/retry prompts on invalid output.
 - [ ] **Day 5 — Event hooks & streaming callbacks:** lifecycle events (`run_start`, `model_response`, `tool_start`, `tool_end`, `run_end`) with sync/async subscribers, plus a streaming provider interface emitting token deltas.

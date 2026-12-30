@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import re
@@ -10,6 +11,7 @@ import typing
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Union, get_args, get_origin
 
+from .providers import is_async_callable
 from .types import ToolCall, ToolResult
 
 _ARG_SECTION = re.compile(r"^\s*(Args|Arguments|Parameters)\s*:\s*$")
@@ -233,7 +235,12 @@ class Tool:
         bound.apply_defaults()
         return dict(bound.arguments)
 
-    def invoke(self, arguments: Any) -> Any:
+    @property
+    def is_async(self) -> bool:
+        """Whether the underlying function is an asynchronous callable."""
+        return is_async_callable(self.func)
+
+    def _prepare_arguments(self, arguments: Any) -> dict[str, Any]:
         kwargs = self.validate(arguments)
         var_kw = [
             p.name
@@ -242,8 +249,31 @@ class Tool:
         ]
         if var_kw:
             extra = kwargs.pop(var_kw[0], {})
-            return self.func(**kwargs, **extra)
+            duplicates = kwargs.keys() & extra.keys()
+            if duplicates:
+                name = sorted(duplicates)[0]
+                raise TypeError(f"multiple values for keyword argument '{name}'")
+            kwargs = {**kwargs, **extra}
+        return kwargs
+
+    def invoke(self, arguments: Any) -> Any:
+        kwargs = self._prepare_arguments(arguments)
+        if self.is_async:
+            raise ToolError(
+                f"tool '{self.name}' is asynchronous; use AsyncAgentRuntime or Tool.ainvoke"
+            )
         return self.func(**kwargs)
+
+    async def ainvoke(self, arguments: Any) -> Any:
+        """Invoke asynchronously; synchronous functions run in a worker thread."""
+        kwargs = self._prepare_arguments(arguments)
+        if self.is_async:
+            value = self.func(**kwargs)
+        else:
+            value = await asyncio.to_thread(self.func, **kwargs)
+        if inspect.isawaitable(value):
+            value = await value
+        return value
 
 
 def _build_tool(func: Callable[..., Any], name: str | None, description: str | None) -> Tool:
@@ -307,7 +337,8 @@ def tool(
 
     Usable bare (``@tool``) or with options (``@tool(name="calc")``). The
     decorated function keeps working normally and gains a ``__tool__``
-    attribute holding its :class:`Tool` metadata.
+    attribute holding its :class:`Tool` metadata. Both ``def`` and ``async def``
+    functions are supported.
     """
 
     def decorate(f: Callable[..., Any]) -> Callable[..., Any]:
@@ -379,10 +410,9 @@ class ToolRegistry:
         """Tool schemas to send to a provider."""
         return [t.schema for t in self._tools.values()]
 
-    def execute(self, call: ToolCall) -> ToolResult:
-        """Run a tool call, converting every failure into a :class:`ToolResult`."""
+    def _lookup(self, call: ToolCall) -> Tool | ToolResult:
         try:
-            t = self.get(call.name)
+            return self.get(call.name)
         except ToolNotFoundError:
             available = ", ".join(self.names) or "none"
             return ToolResult(
@@ -393,22 +423,43 @@ class ToolRegistry:
                 error=f"unknown tool '{call.name}'. Available tools: {available}",
                 error_type="ToolNotFoundError",
             )
+
+    def execute(self, call: ToolCall) -> ToolResult:
+        """Run a tool call, converting every failure into a :class:`ToolResult`."""
+        t = self._lookup(call)
+        if isinstance(t, ToolResult):
+            return t
         try:
             value = t.invoke(call.arguments)
-        except ToolValidationError as exc:
-            return ToolResult(
-                call.id, call.name, "", ok=False, error=str(exc), error_type="ToolValidationError"
-            )
         except Exception as exc:  # tool body failed; keep the loop alive
-            return ToolResult(
-                call.id,
-                call.name,
-                "",
-                ok=False,
-                error=f"{type(exc).__name__}: {exc}",
-                error_type=type(exc).__name__,
-            )
+            return _tool_failure(call, exc)
         return ToolResult(call.id, call.name, stringify(value), ok=True)
+
+    async def aexecute(self, call: ToolCall) -> ToolResult:
+        """Run a tool call asynchronously, converting every failure into a result."""
+        t = self._lookup(call)
+        if isinstance(t, ToolResult):
+            return t
+        try:
+            value = await t.ainvoke(call.arguments)
+        except Exception as exc:  # tool body failed; keep the loop alive
+            return _tool_failure(call, exc)
+        return ToolResult(call.id, call.name, stringify(value), ok=True)
+
+
+def _tool_failure(call: ToolCall, exc: Exception) -> ToolResult:
+    if isinstance(exc, ToolValidationError):
+        return ToolResult(
+            call.id, call.name, "", ok=False, error=str(exc), error_type="ToolValidationError"
+        )
+    return ToolResult(
+        call.id,
+        call.name,
+        "",
+        ok=False,
+        error=f"{type(exc).__name__}: {exc}",
+        error_type=type(exc).__name__,
+    )
 
 
 def stringify(value: Any) -> str:

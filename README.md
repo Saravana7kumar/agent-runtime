@@ -13,6 +13,7 @@ The core is **stdlib-only** (Python 3.11+), so it installs and runs anywhere. Mo
 - **`ToolRegistry`** — registration, lookup, required/type argument validation, and structured error results: unknown tools, bad arguments, and exceptions never crash the loop.
 - **`ConversationMemory`** — pinned system prompt plus sliding-window trimming by message count or character budget, keeping tool-call groups intact.
 - **ReAct loop** — `Agent` / `AgentRuntime` with a `max_steps` guard, step-by-step traces, and explicit termination reasons: `completed`, `max_steps_reached`, `error`.
+- **Async runtime** — `AsyncAgentRuntime` executes synchronous and asynchronous tools concurrently.
 - **Safe built-ins** — AST-based calculator (no `eval`), JSON path extractor, and an in-memory scratchpad.
 - **Deterministic testing** — `MockProvider` replays scripted responses and records every request.
 
@@ -87,6 +88,34 @@ class MyProvider:
     def complete(self, messages, tools=None):
         ...  # return ProviderResponse(message=Message.assistant(...))
 ```
+
+## Async runtime
+
+Use `AsyncAgentRuntime` (or `await agent.arun(...)`) to run agents asynchronously.
+Multiple tool calls from one model step execute concurrently with `asyncio.gather`,
+and results are returned to the model in the original call order. `@tool` supports
+both `def` and `async def`; asynchronous runs execute synchronous tools in worker
+threads.
+
+```python
+import asyncio
+from agent_runtime import Agent, AsyncMockProvider, tool, tool_call_message
+
+@tool
+async def fetch(city: str) -> str:
+    return f"Weather for {city}"
+
+provider = AsyncMockProvider([
+    tool_call_message([("fetch", {"city": "Chennai"}), ("fetch", {"city": "Bengaluru"})]),
+    "Done.",
+])
+result = asyncio.run(Agent(provider, [fetch]).arun("Check both cities."))
+```
+
+An async backend implements `AsyncLLMProvider` with an `async def complete(...)`
+method. Synchronous providers are also accepted by the async runtime, or can be
+wrapped explicitly in `SyncProviderAdapter`. Run `python examples/async_quickstart.py`
+for a complete offline example.
 
 ## Development
 
