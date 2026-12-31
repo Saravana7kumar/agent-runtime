@@ -8,6 +8,7 @@ from typing import Any, Iterable
 
 from .memory import ConversationMemory
 from .providers import AsyncLLMProvider, LLMProvider
+from .retry import RetryPolicy, retry_call
 from .tools import ToolRegistry, as_tool
 from .types import AgentRunResult, AgentStep, Message, RunConfig, ToolResult
 
@@ -40,7 +41,17 @@ class AgentRuntime:
         for index in range(1, cfg.max_steps + 1):
             started = time.perf_counter()
             try:
-                response = agent.provider.complete(memory.messages, schemas)
+                if cfg.provider_retry is None and cfg.provider_timeout is None:
+                    response = agent.provider.complete(memory.messages, schemas)
+                else:
+                    response = retry_call(
+                        agent.provider.complete,
+                        memory.messages,
+                        schemas,
+                        policy=cfg.provider_retry or RetryPolicy(max_attempts=1),
+                        timeout=cfg.provider_timeout,
+                        operation="provider call",
+                    )
                 if inspect.isawaitable(response):
                     if inspect.iscoroutine(response):
                         response.close()
@@ -80,7 +91,12 @@ class AgentRuntime:
 
             results: list[ToolResult] = []
             for call in assistant.tool_calls:
-                result = agent.tools.execute(call)
+                if cfg.tool_retry is None and cfg.tool_timeout is None:
+                    result = agent.tools.execute(call)
+                else:
+                    result = agent.tools.execute(
+                        call, retry=cfg.tool_retry, timeout=cfg.tool_timeout
+                    )
                 results.append(result)
                 memory.add(Message.tool(result))
 

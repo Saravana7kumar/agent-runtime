@@ -8,10 +8,11 @@ import json
 import re
 import types as _types
 import typing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Union, get_args, get_origin
 
 from .providers import is_async_callable
+from .retry import RetryPolicy, aretry_call, retry_call
 from .types import ToolCall, ToolResult
 
 _ARG_SECTION = re.compile(r"^\s*(Args|Arguments|Parameters)\s*:\s*$")
@@ -262,11 +263,17 @@ class Tool:
             raise ToolError(
                 f"tool '{self.name}' is asynchronous; use AsyncAgentRuntime or Tool.ainvoke"
             )
+        return self._invoke(kwargs)
+
+    def _invoke(self, kwargs: dict[str, Any]) -> Any:
         return self.func(**kwargs)
 
     async def ainvoke(self, arguments: Any) -> Any:
         """Invoke asynchronously; synchronous functions run in a worker thread."""
         kwargs = self._prepare_arguments(arguments)
+        return await self._ainvoke(kwargs)
+
+    async def _ainvoke(self, kwargs: dict[str, Any]) -> Any:
         if self.is_async:
             value = self.func(**kwargs)
         else:
@@ -424,27 +431,75 @@ class ToolRegistry:
                 error_type="ToolNotFoundError",
             )
 
-    def execute(self, call: ToolCall) -> ToolResult:
+    def execute(
+        self,
+        call: ToolCall,
+        *,
+        retry: RetryPolicy | None = None,
+        timeout: float | None = None,
+    ) -> ToolResult:
         """Run a tool call, converting every failure into a :class:`ToolResult`."""
         t = self._lookup(call)
         if isinstance(t, ToolResult):
             return t
         try:
-            value = t.invoke(call.arguments)
+            if retry is None and timeout is None:
+                value = t.invoke(call.arguments)
+            else:
+                kwargs = t._prepare_arguments(call.arguments)
+                if t.is_async:
+                    raise ToolError(
+                        f"tool '{t.name}' is asynchronous; use AsyncAgentRuntime or Tool.ainvoke"
+                    )
+                value = retry_call(
+                    t._invoke,
+                    kwargs,
+                    policy=_tool_retry_policy(retry),
+                    timeout=timeout,
+                    operation=f"tool '{call.name}'",
+                )
         except Exception as exc:  # tool body failed; keep the loop alive
             return _tool_failure(call, exc)
         return ToolResult(call.id, call.name, stringify(value), ok=True)
 
-    async def aexecute(self, call: ToolCall) -> ToolResult:
+    async def aexecute(
+        self,
+        call: ToolCall,
+        *,
+        retry: RetryPolicy | None = None,
+        timeout: float | None = None,
+    ) -> ToolResult:
         """Run a tool call asynchronously, converting every failure into a result."""
         t = self._lookup(call)
         if isinstance(t, ToolResult):
             return t
         try:
-            value = await t.ainvoke(call.arguments)
+            if retry is None and timeout is None:
+                value = await t.ainvoke(call.arguments)
+            else:
+                kwargs = t._prepare_arguments(call.arguments)
+                value = await aretry_call(
+                    t._ainvoke,
+                    kwargs,
+                    policy=_tool_retry_policy(retry),
+                    timeout=timeout,
+                    operation=f"tool '{call.name}'",
+                )
         except Exception as exc:  # tool body failed; keep the loop alive
             return _tool_failure(call, exc)
         return ToolResult(call.id, call.name, stringify(value), ok=True)
+
+
+def _tool_retry_policy(retry: RetryPolicy | None) -> RetryPolicy:
+    if retry is None:
+        return RetryPolicy(max_attempts=1)
+
+    def should_retry(exc: Exception) -> bool:
+        if isinstance(exc, (ToolValidationError, ToolNotFoundError)):
+            return False
+        return retry.should_retry(exc)
+
+    return replace(retry, retry_on=should_retry)
 
 
 def _tool_failure(call: ToolCall, exc: Exception) -> ToolResult:

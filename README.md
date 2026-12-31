@@ -14,6 +14,7 @@ The core is **stdlib-only** (Python 3.11+), so it installs and runs anywhere. Mo
 - **`ConversationMemory`** — pinned system prompt plus sliding-window trimming by message count or character budget, keeping tool-call groups intact.
 - **ReAct loop** — `Agent` / `AgentRuntime` with a `max_steps` guard, step-by-step traces, and explicit termination reasons: `completed`, `max_steps_reached`, `error`.
 - **Async runtime** — `AsyncAgentRuntime` executes synchronous and asynchronous tools concurrently.
+- **Retries and timeouts** — optional retry policies with exponential backoff and jitter, plus per-call provider and tool timeouts.
 - **Safe built-ins** — AST-based calculator (no `eval`), JSON path extractor, and an in-memory scratchpad.
 - **Deterministic testing** — `MockProvider` replays scripted responses and records every request.
 
@@ -116,6 +117,47 @@ An async backend implements `AsyncLLMProvider` with an `async def complete(...)`
 method. Synchronous providers are also accepted by the async runtime, or can be
 wrapped explicitly in `SyncProviderAdapter`. Run `python examples/async_quickstart.py`
 for a complete offline example.
+
+## Retries and timeouts
+
+Retries and timeouts are disabled by default. Configure them separately for
+provider calls and tool calls through `RunConfig`:
+
+```python
+from agent_runtime import Agent, MockProvider, RetryPolicy, RunConfig
+
+retry = RetryPolicy(
+    max_attempts=3,          # includes the initial call
+    base_delay=0.5,
+    max_delay=8.0,
+    multiplier=2.0,
+    jitter=True,             # uniform random delay up to the computed backoff
+    retry_on=(TimeoutError, ConnectionError),
+)
+
+agent = Agent(
+    MockProvider([ConnectionError("temporary failure"), "Recovered."]),
+    config=RunConfig(
+        provider_retry=retry,
+        provider_timeout=30.0,
+        tool_timeout=10.0,
+    ),
+)
+print(agent.run("Hello").output)  # Recovered.
+```
+
+`retry_on` also accepts a single exception class or a predicate such as
+`lambda exc: exc.args[0] == "rate limited"`. To retry tools, set `tool_retry`
+as well; only do this for tools that are safe to call more than once. Unknown
+tools and invalid arguments are not retried. A provider that still fails ends
+the run with an error, while a failed tool returns an error result to the model.
+
+Both the synchronous and asynchronous runtimes honor these settings. Each
+attempt has its own timeout. Async timeouts cancel the pending call; synchronous
+timeouts stop waiting for a background daemon thread, which Python cannot
+forcibly terminate. Standalone calls can use `retry_call`, `aretry_call`,
+`call_with_timeout`, and `acall_with_timeout`. Inject `sleep` and `random` into
+`RetryPolicy` for deterministic testing. Run `python examples/retry_timeout_quickstart.py`.
 
 ## Development
 

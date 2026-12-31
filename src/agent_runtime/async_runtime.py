@@ -7,6 +7,7 @@ import time
 from typing import Any, cast
 
 from .providers import LLMProvider, SyncProviderAdapter, is_async_callable
+from .retry import RetryPolicy, aretry_call
 from .runtime import Agent
 from .types import AgentRunResult, AgentStep, Message, RunConfig, ToolResult
 
@@ -47,7 +48,17 @@ class AsyncAgentRuntime:
                 provider: Any = agent.provider
                 if not is_async_callable(provider.complete):
                     provider = SyncProviderAdapter(cast(LLMProvider, provider))
-                response = await provider.complete(memory.messages, schemas)
+                if cfg.provider_retry is None and cfg.provider_timeout is None:
+                    response = await provider.complete(memory.messages, schemas)
+                else:
+                    response = await aretry_call(
+                        provider.complete,
+                        memory.messages,
+                        schemas,
+                        policy=cfg.provider_retry or RetryPolicy(max_attempts=1),
+                        timeout=cfg.provider_timeout,
+                        operation="provider call",
+                    )
                 assistant = response.message
                 if not isinstance(assistant, Message):
                     raise TypeError("provider returned a response without a Message")
@@ -79,9 +90,20 @@ class AsyncAgentRuntime:
                     termination_reason="completed",
                 )
 
-            tasks = [
-                asyncio.create_task(agent.tools.aexecute(call)) for call in assistant.tool_calls
-            ]
+            if cfg.tool_retry is None and cfg.tool_timeout is None:
+                tasks = [
+                    asyncio.create_task(agent.tools.aexecute(call))
+                    for call in assistant.tool_calls
+                ]
+            else:
+                tasks = [
+                    asyncio.create_task(
+                        agent.tools.aexecute(
+                            call, retry=cfg.tool_retry, timeout=cfg.tool_timeout
+                        )
+                    )
+                    for call in assistant.tool_calls
+                ]
             try:
                 results: list[ToolResult] = list(await asyncio.gather(*tasks))
             except BaseException:

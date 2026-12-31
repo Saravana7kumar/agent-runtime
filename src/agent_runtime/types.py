@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
 
+from .retry import RetryPolicy, validate_timeout
+
 TerminationReason = Literal["completed", "max_steps_reached", "error"]
 
 
@@ -174,11 +176,19 @@ class AgentRunResult:
 
 @dataclass
 class RunConfig:
-    """Tunable limits for a run and its memory."""
+    """Tunable limits for a run and its memory.
+
+    Retries and timeouts are disabled by default. Tool retries should only be
+    enabled for tools that are safe to call more than once.
+    """
 
     max_steps: int = 8
     max_messages: int | None = None
     max_chars: int | None = None
+    provider_retry: RetryPolicy | None = None
+    tool_retry: RetryPolicy | None = None
+    provider_timeout: float | None = None
+    tool_timeout: float | None = None
 
     def __post_init__(self) -> None:
         if self.max_steps < 1:
@@ -187,3 +197,9 @@ class RunConfig:
             raise ValueError("max_messages must be >= 1 or None")
         if self.max_chars is not None and self.max_chars < 1:
             raise ValueError("max_chars must be >= 1 or None")
+        validate_timeout("provider_timeout", self.provider_timeout)
+        validate_timeout("tool_timeout", self.tool_timeout)
+        for name in ("provider_retry", "tool_retry"):
+            policy = getattr(self, name)
+            if policy is not None and not isinstance(policy, RetryPolicy):
+                raise ValueError(f"{name} must be a RetryPolicy or None")
