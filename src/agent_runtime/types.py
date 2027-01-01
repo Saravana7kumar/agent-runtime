@@ -155,6 +155,7 @@ class AgentRunResult:
     steps: list[AgentStep]
     termination_reason: TerminationReason
     error: str | None = None
+    parsed_output: Any = None
 
     @property
     def completed(self) -> bool:
@@ -171,6 +172,7 @@ class AgentRunResult:
             "error": self.error,
             "steps": [s.to_dict() for s in self.steps],
             "messages": [m.to_dict() for m in self.messages],
+            "parsed_output": self.parsed_output,
         }
 
 

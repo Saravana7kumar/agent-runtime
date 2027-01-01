@@ -32,3 +32,5 @@ jobs:
         run: python examples/async_quickstart.py
       - name: Run offline retry and timeout example
         run: python examples/retry_timeout_quickstart.py
+      - name: Run offline structured output example
+        run: python examples/structured_output_quickstart.py

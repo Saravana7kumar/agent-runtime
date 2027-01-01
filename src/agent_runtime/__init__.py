@@ -21,6 +21,16 @@ from .retry import (
     retry_call,
 )
 from .runtime import Agent, AgentRuntime
+from .structured import (
+    JSONExtractionError,
+    JSONSchemaError,
+    SchemaValidationError,
+    StructuredOutputError,
+    check_schema,
+    extract_json,
+    get_validation_errors,
+    validate_json,
+)
 from .tools import (
     Tool,
     ToolError,
@@ -55,6 +65,8 @@ __all__ = [
     "AsyncMockProvider",
     "CallTimeoutError",
     "ConversationMemory",
+    "JSONExtractionError",
+    "JSONSchemaError",
     "LLMProvider",
     "Message",
     "MockProvider",
@@ -63,7 +75,9 @@ __all__ = [
     "RetryPolicy",
     "Role",
     "RunConfig",
+    "SchemaValidationError",
     "Scratchpad",
+    "StructuredOutputError",
     "SyncProviderAdapter",
     "TerminationReason",
     "Tool",
@@ -79,11 +93,15 @@ __all__ = [
     "builtin_tools",
     "calculate",
     "call_with_timeout",
+    "check_schema",
+    "extract_json",
+    "get_validation_errors",
     "json_extract",
     "retry_call",
     "safe_eval",
     "tool",
     "tool_call_message",
     "type_to_schema",
+    "validate_json",
     "__version__",
 ]

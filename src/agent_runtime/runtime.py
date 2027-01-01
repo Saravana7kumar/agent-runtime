@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import inspect
+import itertools
 import time
+from collections.abc import Mapping
 from typing import Any, Iterable
 
 from .memory import ConversationMemory
 from .providers import AsyncLLMProvider, LLMProvider
 from .retry import RetryPolicy, retry_call
+from .structured import _snapshot, start_structured_output, validate_repair_attempts
 from .tools import ToolRegistry, as_tool
 from .types import AgentRunResult, AgentStep, Message, RunConfig, ToolResult
 
@@ -26,8 +29,11 @@ class AgentRuntime:
         user_input: str | Message | None = None,
         *,
         config: RunConfig | None = None,
+        response_schema: Mapping[str, Any] | None = None,
+        max_repair_attempts: int | None = None,
     ) -> AgentRunResult:
         cfg = config or agent.config
+        structured = start_structured_output(agent, response_schema, max_repair_attempts)
         memory = agent.memory
         if isinstance(user_input, str):
             memory.add_user(user_input)
@@ -38,15 +44,21 @@ class AgentRuntime:
         schemas = agent.tools.schemas()
         last_text = ""
 
-        for index in range(1, cfg.max_steps + 1):
+        limit = cfg.max_steps
+        for index in itertools.count(1):
+            if index > limit:
+                break
             started = time.perf_counter()
+            request_messages = memory.messages
+            if structured is not None:
+                request_messages = structured.messages(request_messages)
             try:
                 if cfg.provider_retry is None and cfg.provider_timeout is None:
-                    response = agent.provider.complete(memory.messages, schemas)
+                    response = agent.provider.complete(request_messages, schemas)
                 else:
                     response = retry_call(
                         agent.provider.complete,
-                        memory.messages,
+                        request_messages,
                         schemas,
                         policy=cfg.provider_retry or RetryPolicy(max_attempts=1),
                         timeout=cfg.provider_timeout,
@@ -82,6 +94,21 @@ class AgentRuntime:
                         duration_ms=(time.perf_counter() - started) * 1000,
                     )
                 )
+                if structured is not None:
+                    output, repair = structured.check(assistant.content, steps)
+                    if repair is not None:
+                        memory.add(repair)
+                        # Repair calls have their own bounded budget.
+                        limit += 1
+                        continue
+                    assert output is not None
+                    return AgentRunResult(
+                        output=output,
+                        messages=memory.messages,
+                        steps=steps,
+                        termination_reason="completed",
+                        parsed_output=structured.parsed,
+                    )
                 return AgentRunResult(
                     output=assistant.content,
                     messages=memory.messages,
@@ -130,7 +157,12 @@ class Agent:
         memory: ConversationMemory | None = None,
         name: str = "agent",
         runtime: AgentRuntime | None = None,
+        response_schema: Mapping[str, Any] | None = None,
+        max_repair_attempts: int = 2,
     ) -> None:
+        validate_repair_attempts(max_repair_attempts)
+        self.response_schema = _snapshot(response_schema) if response_schema is not None else None
+        self.max_repair_attempts = max_repair_attempts
         self.provider = provider
         self.name = name
         self.config = config or RunConfig()
@@ -159,20 +191,40 @@ class Agent:
         user_input: str | Message | None = None,
         *,
         config: RunConfig | None = None,
+        response_schema: Mapping[str, Any] | None = None,
+        max_repair_attempts: int | None = None,
     ) -> AgentRunResult:
         """Run the agent loop until a final answer, a limit, or an error."""
-        return self.runtime.run(self, user_input, config=config)
+        if response_schema is None and max_repair_attempts is None:
+            return self.runtime.run(self, user_input, config=config)
+        return self.runtime.run(
+            self,
+            user_input,
+            config=config,
+            response_schema=response_schema,
+            max_repair_attempts=max_repair_attempts,
+        )
 
     async def arun(
         self,
         user_input: str | Message | None = None,
         *,
         config: RunConfig | None = None,
+        response_schema: Mapping[str, Any] | None = None,
+        max_repair_attempts: int | None = None,
     ) -> AgentRunResult:
         """Run the asynchronous agent loop with concurrent tool calls."""
         from .async_runtime import AsyncAgentRuntime
 
-        return await AsyncAgentRuntime().run(self, user_input, config=config)
+        if response_schema is None and max_repair_attempts is None:
+            return await AsyncAgentRuntime().run(self, user_input, config=config)
+        return await AsyncAgentRuntime().run(
+            self,
+            user_input,
+            config=config,
+            response_schema=response_schema,
+            max_repair_attempts=max_repair_attempts,
+        )
 
     def reset(self) -> None:
         """Clear conversation history, keeping the system prompt."""

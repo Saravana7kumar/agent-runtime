@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import time
+from collections.abc import Mapping
 from typing import Any, cast
 
 from .providers import LLMProvider, SyncProviderAdapter, is_async_callable
 from .retry import RetryPolicy, aretry_call
 from .runtime import Agent
+from .structured import start_structured_output
 from .types import AgentRunResult, AgentStep, Message, RunConfig, ToolResult
 
 
@@ -30,8 +33,11 @@ class AsyncAgentRuntime:
         user_input: str | Message | None = None,
         *,
         config: RunConfig | None = None,
+        response_schema: Mapping[str, Any] | None = None,
+        max_repair_attempts: int | None = None,
     ) -> AgentRunResult:
         cfg = config or agent.config
+        structured = start_structured_output(agent, response_schema, max_repair_attempts)
         memory = agent.memory
         if isinstance(user_input, str):
             memory.add_user(user_input)
@@ -42,18 +48,24 @@ class AsyncAgentRuntime:
         schemas = agent.tools.schemas()
         last_text = ""
 
-        for index in range(1, cfg.max_steps + 1):
+        limit = cfg.max_steps
+        for index in itertools.count(1):
+            if index > limit:
+                break
             started = time.perf_counter()
+            request_messages = memory.messages
+            if structured is not None:
+                request_messages = structured.messages(request_messages)
             try:
                 provider: Any = agent.provider
                 if not is_async_callable(provider.complete):
                     provider = SyncProviderAdapter(cast(LLMProvider, provider))
                 if cfg.provider_retry is None and cfg.provider_timeout is None:
-                    response = await provider.complete(memory.messages, schemas)
+                    response = await provider.complete(request_messages, schemas)
                 else:
                     response = await aretry_call(
                         provider.complete,
-                        memory.messages,
+                        request_messages,
                         schemas,
                         policy=cfg.provider_retry or RetryPolicy(max_attempts=1),
                         timeout=cfg.provider_timeout,
@@ -83,6 +95,21 @@ class AsyncAgentRuntime:
                         duration_ms=(time.perf_counter() - started) * 1000,
                     )
                 )
+                if structured is not None:
+                    output, repair = structured.check(assistant.content, steps)
+                    if repair is not None:
+                        memory.add(repair)
+                        # Repair calls have their own bounded budget.
+                        limit += 1
+                        continue
+                    assert output is not None
+                    return AgentRunResult(
+                        output=output,
+                        messages=memory.messages,
+                        steps=steps,
+                        termination_reason="completed",
+                        parsed_output=structured.parsed,
+                    )
                 return AgentRunResult(
                     output=assistant.content,
                     messages=memory.messages,

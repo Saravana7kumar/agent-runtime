@@ -15,6 +15,7 @@ The core is **stdlib-only** (Python 3.11+), so it installs and runs anywhere. Mo
 - **ReAct loop** — `Agent` / `AgentRuntime` with a `max_steps` guard, step-by-step traces, and explicit termination reasons: `completed`, `max_steps_reached`, `error`.
 - **Async runtime** — `AsyncAgentRuntime` executes synchronous and asynchronous tools concurrently.
 - **Retries and timeouts** — optional retry policies with exponential backoff and jitter, plus per-call provider and tool timeouts.
+- **Structured JSON output** — optional response schemas, JSON extraction and validation, and automatic repair retries.
 - **Safe built-ins** — AST-based calculator (no `eval`), JSON path extractor, and an in-memory scratchpad.
 - **Deterministic testing** — `MockProvider` replays scripted responses and records every request.
 
@@ -158,6 +159,59 @@ timeouts stop waiting for a background daemon thread, which Python cannot
 forcibly terminate. Standalone calls can use `retry_call`, `aretry_call`,
 `call_with_timeout`, and `acall_with_timeout`. Inject `sleep` and `random` into
 `RetryPolicy` for deterministic testing. Run `python examples/retry_timeout_quickstart.py`.
+
+## Structured JSON output
+
+Set `response_schema` on an `Agent` to require its final answer to match a JSON Schema.
+Both the synchronous and asynchronous runtimes enforce the same rules.
+
+```python
+from agent_runtime import Agent, MockProvider, StructuredOutputError
+
+schema = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "status": {"enum": ["active", "inactive"]},
+    },
+    "required": ["name"],
+    "additionalProperties": False,
+}
+
+agent = Agent(
+    MockProvider(['{"name": 42}', 'Result: {"name": "Ada", "tags": ["admin"]}']),
+    response_schema=schema,
+    max_repair_attempts=2,  # default; 0 disables repair retries
+)
+try:
+    result = agent.run("Describe the user.")
+    print(result.output)         # {"name": "Ada", "tags": ["admin"]}
+    print(result.parsed_output)  # {'name': 'Ada', 'tags': ['admin']}
+except StructuredOutputError as exc:
+    print(exc.errors, exc.output, exc.attempts)
+```
+
+The runtime sends the schema to the model and extracts JSON from the final answer:
+a complete JSON value, a fenced code block, or the first balanced object or array
+in surrounding text. Tool calls are not treated as final answers. If extraction or
+validation fails, a repair prompt listing the errors is added to memory and the
+model is called again. Repair calls have their own budget, separate from
+`max_steps`. When the budget is exhausted, the runtime raises `StructuredOutputError`,
+which includes the last errors, output, number of attempts, and recorded steps.
+
+You can override the schema or repair limit for one run with
+`agent.run(..., response_schema=schema, max_repair_attempts=0)`; the same keyword
+arguments work with `agent.arun()`, `AgentRuntime.run()`, and
+`AsyncAgentRuntime.run()`. `{}` is a valid schema that accepts any JSON value.
+
+The standalone functions `extract_json(text)`, `validate_json(value, schema)`, and
+`get_validation_errors(value, schema)` are also available. The validator supports
+`type` (including lists of types), `properties`, `required`, `items`, `enum`,
+`additionalProperties` (a boolean or a schema), and `anyOf`, nested recursively.
+Annotations such as `title`, `description`, and `default` are allowed. Invalid
+schemas and unsupported keywords raise `JSONSchemaError` before the model is called.
+Run `python examples/structured_output_quickstart.py` for a complete offline example.
 
 ## Development
 
