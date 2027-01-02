@@ -2,6 +2,21 @@
 
 from .async_runtime import AsyncAgentRuntime
 from .builtin_tools import Scratchpad, builtin_tools, calculate, json_extract, safe_eval
+from .events import (
+    EVENT_TYPES,
+    AgentEvent,
+    AsyncStreamingLLMProvider,
+    EventBus,
+    EventHandlerError,
+    EventRecorder,
+    EventType,
+    MockStreamingProvider,
+    StreamAccumulator,
+    StreamChunk,
+    StreamingLLMProvider,
+    acollect_stream,
+    collect_stream,
+)
 from .memory import ConversationMemory
 from .providers import (
     AsyncLLMProvider,
@@ -56,6 +71,19 @@ from .types import (
 __version__ = "0.1.0"
 
 __all__ = [
+    "AgentEvent",
+    "AsyncStreamingLLMProvider",
+    "EVENT_TYPES",
+    "EventBus",
+    "EventHandlerError",
+    "EventRecorder",
+    "EventType",
+    "MockStreamingProvider",
+    "StreamAccumulator",
+    "StreamChunk",
+    "StreamingLLMProvider",
+    "acollect_stream",
+    "collect_stream",
     "Agent",
     "AgentRunResult",
     "AgentRuntime",

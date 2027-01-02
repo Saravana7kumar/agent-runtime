@@ -191,6 +191,7 @@ class RunConfig:
     tool_retry: RetryPolicy | None = None
     provider_timeout: float | None = None
     tool_timeout: float | None = None
+    stream: bool = False
 
     def __post_init__(self) -> None:
         if self.max_steps < 1:
@@ -199,6 +200,8 @@ class RunConfig:
             raise ValueError("max_messages must be >= 1 or None")
         if self.max_chars is not None and self.max_chars < 1:
             raise ValueError("max_chars must be >= 1 or None")
+        if not isinstance(self.stream, bool):
+            raise ValueError("stream must be a bool")
         validate_timeout("provider_timeout", self.provider_timeout)
         validate_timeout("tool_timeout", self.tool_timeout)
         for name in ("provider_retry", "tool_retry"):

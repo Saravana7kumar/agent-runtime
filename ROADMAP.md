@@ -7,7 +7,7 @@ ships it with tests, and checks it off.
 - [x] **Day 2 — Async runtime & concurrent tool calls:** `AsyncLLMProvider` protocol, `AsyncAgentRuntime`, async tool support, and parallel execution of multiple tool calls from one model step via `asyncio.gather` with ordered results.
 - [x] **Day 3 — Retry/backoff & timeout policies:** configurable `RetryPolicy` (max attempts, exponential backoff with jitter, retryable error predicate) and per-call timeouts for providers and tools.
 - [x] **Day 4 — Structured JSON output enforcement:** `response_schema` support, JSON extraction from model text, schema validation, and automatic repair/retry prompts on invalid output.
-- [ ] **Day 5 — Event hooks & streaming callbacks:** lifecycle events (`run_start`, `model_response`, `tool_start`, `tool_end`, `run_end`) with sync/async subscribers, plus a streaming provider interface emitting token deltas.
+- [x] **Day 5 — Event hooks & streaming callbacks:** lifecycle events (`run_start`, `model_response`, `tool_start`, `tool_end`, `run_end`) with sync/async subscribers, plus a streaming provider interface emitting token deltas.
 - [ ] **Day 6 — OpenAI-compatible HTTP provider adapter:** `OpenAICompatibleProvider` using stdlib `urllib` (optional `httpx` extra), mapping messages/tools/tool calls to and from the chat-completions format, reading the API key from the environment.
 - [ ] **Day 7 — Multi-agent router & handoff protocol:** named agents, `Handoff` tool calls, a `Router` that delegates tasks between agents, and loop/cycle protection.
 - [ ] **Day 8 — Deterministic evaluation harness & scoring metrics:** `EvalCase`/`EvalSuite`, scripted or recorded runs, metrics (exact match, contains, tool-call sequence match, step count), and a summary report.

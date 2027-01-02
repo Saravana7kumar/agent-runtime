@@ -16,6 +16,7 @@ The core is **stdlib-only** (Python 3.11+), so it installs and runs anywhere. Mo
 - **Async runtime** — `AsyncAgentRuntime` executes synchronous and asynchronous tools concurrently.
 - **Retries and timeouts** — optional retry policies with exponential backoff and jitter, plus per-call provider and tool timeouts.
 - **Structured JSON output** — optional response schemas, JSON extraction and validation, and automatic repair retries.
+- **Event hooks and streaming** — subscribe sync or async handlers to `run_start`, `token`, `model_response`, `tool_start`, `tool_end`, and `run_end`, and stream token deltas from providers that implement `stream()` / `astream()`.
 - **Safe built-ins** — AST-based calculator (no `eval`), JSON path extractor, and an in-memory scratchpad.
 - **Deterministic testing** — `MockProvider` replays scripted responses and records every request.
 
@@ -212,6 +213,46 @@ The standalone functions `extract_json(text)`, `validate_json(value, schema)`, a
 Annotations such as `title`, `description`, and `default` are allowed. Invalid
 schemas and unsupported keywords raise `JSONSchemaError` before the model is called.
 Run `python examples/structured_output_quickstart.py` for a complete offline example.
+
+## Event hooks and streaming
+
+Every `Agent` owns an `EventBus` (pass `events=` to share one across agents).
+Subscribers receive `AgentEvent(type, agent, step, data, timestamp)` objects:
+
+| Event | When | `data` |
+| --- | --- | --- |
+| `run_start` | before the first model call | `input`, `max_steps` |
+| `token` | each streamed text delta (streaming runs only) | `delta` |
+| `model_response` | after each model call | `message`, `usage` |
+| `tool_start` | before a tool call executes | `call` |
+| `tool_end` | after a tool call finishes | `result`, `duration_ms` |
+| `run_end` | once per run, on every exit path | `result` |
+
+```python
+from agent_runtime import Agent, MockStreamingProvider, RunConfig
+
+agent = Agent(MockStreamingProvider(["Hello there!"]), config=RunConfig(stream=True))
+
+@agent.on("token")
+def show(event):
+    print(event.data["delta"], end="")
+
+unsubscribe = agent.subscribe(lambda e: print(e.type), ["run_start", "run_end"])
+agent.run("Hi")
+```
+
+Handlers may be plain functions or coroutine functions; `AsyncAgentRuntime` awaits
+them in subscription order. A failing handler never breaks the run: the error is
+recorded in `agent.events.errors` (use `EventBus(raise_errors=True)` to propagate).
+`EventRecorder` is a ready-made subscriber for tests.
+
+With `RunConfig(stream=True)`, providers implementing the `StreamingLLMProvider`
+(`stream()`) or `AsyncStreamingLLMProvider` (`astream()`) protocol are streamed: each
+`StreamChunk(delta, tool_calls, usage)` emits a `token` event and the chunks are
+assembled into a normal `ProviderResponse`. Providers without streaming support fall
+back to `complete()`. Retry policies restart the whole stream, so deltas from a failed
+attempt may already have been emitted. Run `python examples/events_streaming_quickstart.py`
+for an offline demo.
 
 ## Development
 

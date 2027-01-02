@@ -34,3 +34,5 @@ jobs:
         run: python examples/retry_timeout_quickstart.py
       - name: Run offline structured output example
         run: python examples/structured_output_quickstart.py
+      - name: Run offline events and streaming example
+        run: python examples/events_streaming_quickstart.py
